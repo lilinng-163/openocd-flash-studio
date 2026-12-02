@@ -160,6 +160,26 @@ python tests/smoke.py target/release/flash-cli.exe
 
 构建产物位于 `target/release/flash-studio` 与 `target/release/flash-cli`。
 
+### 使用 Docker 构建与运行
+
+无需在宿主机安装 Rust 工具链，提供多阶段 [Dockerfile](Dockerfile)：
+
+```sh
+# 1. 构建默认 CLI 运行镜像（内置 OpenOCD 配置库）
+docker build -t openocd-flash-studio .
+
+# 列出镜像内 OpenOCD 支持的开发板 / 芯片
+docker run --rm openocd-flash-studio list boards --filter stm32f4
+
+# 挂载当前工程目录，直接导出跨平台烧录与调试脚本包
+docker run --rm -v "$PWD:/work" openocd-flash-studio export \
+  --adapter interface/stlink.cfg --target target/stm32f4x.cfg \
+  --action flash --firmware ./build/app.elf --output ./openocd-scripts
+
+# 2. 编译并提取 Linux 版 GUI + CLI 二进制到宿主机 ./dist-linux 目录
+docker build --target export --output ./dist-linux .
+```
+
 ---
 
 ## 扩展与定制

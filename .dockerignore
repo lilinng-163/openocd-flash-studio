@@ -1,0 +1,7 @@
+target/
+bin/
+dist/
+.git/
+docs/
+__pycache__/
+*.pyc
