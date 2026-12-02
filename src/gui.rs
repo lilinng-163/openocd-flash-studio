@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod session;
+mod widgets;
 use clap::ValueEnum;
 use eframe::egui::{self, Align, Color32, FontFamily, FontId, Layout, RichText, Stroke, TextEdit};
 use openocd_flash_studio::{
@@ -9,6 +10,7 @@ use openocd_flash_studio::{
 use rfd::FileDialog;
 use session::Session;
 use std::path::{Path, PathBuf};
+use widgets::{SearchList, Tone, button, code_preview};
 
 const INK: Color32 = Color32::from_rgb(27, 39, 45);
 const MUTED: Color32 = Color32::from_rgb(80, 99, 103);
@@ -71,26 +73,6 @@ fn style(ctx: &egui::Context) {
             .insert(egui::TextStyle::Monospace, FontId::monospace(13.));
     });
 }
-fn chip(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(32., 32.), egui::Sense::hover());
-    let p = ui.painter();
-    let c = rect.center();
-    let body = egui::Rect::from_center_size(c, egui::vec2(22., 22.));
-    p.rect_filled(body, 4., MINT);
-    for d in [-6., 0., 6.] {
-        for sign in [-1., 1.] {
-            p.line_segment(
-                [c + egui::vec2(d, sign * 12.), c + egui::vec2(d, sign * 15.)],
-                Stroke::new(2., MINT),
-            );
-            p.line_segment(
-                [c + egui::vec2(sign * 12., d), c + egui::vec2(sign * 15., d)],
-                Stroke::new(2., MINT),
-            );
-        }
-    }
-    p.circle_filled(c + egui::vec2(-5., -5.), 2., TERMINAL);
-}
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(3.);
     ui.horizontal(|ui| {
@@ -139,7 +121,7 @@ fn path_field(
 ) {
     field(ui, value, hint, ui.available_width() - 68.);
     if ui
-        .add_sized([60., 32.], egui::Button::new("浏览…"))
+        .add_sized([60., 32.], button("浏览…", Tone::Plain))
         .clicked()
         && let Some(p) = pick()
     {
@@ -148,45 +130,41 @@ fn path_field(
 }
 fn select<T: ValueEnum + Copy + PartialEq>(
     ui: &mut egui::Ui,
+    list: &mut SearchList,
     value: &mut T,
     label: impl Fn(T) -> String,
 ) {
-    egui::ComboBox::from_id_salt("choice")
-        .width(ui.available_width())
-        .selected_text(label(*value))
-        .show_ui(ui, |ui| {
-            for &entry in T::value_variants() {
-                ui.selectable_value(value, entry, label(entry));
-            }
-        });
+    let variants = T::value_variants();
+    let labels: Vec<_> = variants.iter().map(|v| (label(*v), key(v))).collect();
+    if let Some(index) = list.show(
+        ui,
+        "enum",
+        &label(*value),
+        "输入名称筛选",
+        labels
+            .iter()
+            .map(|(name, alias)| (name.as_str(), alias.as_str())),
+    ) {
+        *value = variants[index];
+    }
 }
-fn picker(ui: &mut egui::Ui, selected: &mut String, query: &mut String, choices: &[String]) {
-    egui::ComboBox::from_id_salt("config")
-        .width(ui.available_width())
-        .height(280.)
-        .selected_text(if selected.is_empty() {
-            "搜索并选择配置"
-        } else {
-            selected.as_str()
-        })
-        .show_ui(ui, |ui| {
-            ui.add(
-                TextEdit::singleline(query)
-                    .hint_text("筛选配置名称")
-                    .desired_width(ui.available_width()),
-            );
-            let needle = query.to_lowercase();
-            for name in choices
-                .iter()
-                .filter(|n| n.to_lowercase().contains(&needle))
-            {
-                if ui.selectable_label(*selected == *name, name).clicked() {
-                    selected.clone_from(name);
-                    query.clear();
-                    ui.close_menu();
-                }
-            }
-        });
+
+fn picker(
+    ui: &mut egui::Ui,
+    selected: &mut String,
+    list: &mut SearchList,
+    choices: &[String],
+    hint: &str,
+) {
+    if let Some(index) = list.show(
+        ui,
+        "config",
+        selected,
+        hint,
+        choices.iter().map(|name| (name.as_str(), "")),
+    ) {
+        selected.clone_from(&choices[index]);
+    }
 }
 fn optional_path(text: &str) -> Option<PathBuf> {
     (!text.is_empty()).then(|| text.into())
@@ -197,8 +175,11 @@ struct Studio {
     catalog: Option<Catalog>,
     status: String,
     options: Options,
-    adapter_query: String,
-    target_query: String,
+    adapter_query: SearchList,
+    target_query: SearchList,
+    transport_query: SearchList,
+    action_query: SearchList,
+    file_query: SearchList,
     firmware: String,
     read_file: String,
     commands: String,
@@ -267,6 +248,7 @@ impl Studio {
                         &mut self.options.adapter,
                         &mut self.adapter_query,
                         adapters,
+                        "搜索调试器，如 ST-Link",
                     )
                 });
                 row(ui, "目标芯片", |ui| {
@@ -275,17 +257,23 @@ impl Studio {
                         &mut self.options.target,
                         &mut self.target_query,
                         targets,
+                        "搜索芯片，如 STM32H7",
                     )
                 });
                 egui::CollapsingHeader::new("高级连接参数").show(ui, |ui| {
                     row(ui, "传输协议", |ui| {
-                        select(ui, &mut self.options.transport, |v| {
-                            if v == Transport::Auto {
-                                "自动".into()
-                            } else {
-                                key(&v)
-                            }
-                        })
+                        select(
+                            ui,
+                            &mut self.transport_query,
+                            &mut self.options.transport,
+                            |v| {
+                                if v == Transport::Auto {
+                                    "自动".into()
+                                } else {
+                                    key(&v)
+                                }
+                            },
+                        )
                     });
                     row(ui, "时钟 kHz", |ui| {
                         field(
@@ -316,7 +304,9 @@ impl Studio {
                 });
                 section(ui, "操作设置");
                 row(ui, "操作", |ui| {
-                    select(ui, &mut self.options.action, |v| v.label().into())
+                    select(ui, &mut self.action_query, &mut self.options.action, |v| {
+                        v.label().into()
+                    })
                 });
                 let action = self.options.action;
                 if action.image() {
@@ -428,13 +418,25 @@ impl Studio {
             .inner_margin(16)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                ui.visuals_mut().dark_mode = true;
+                ui.visuals_mut().extreme_bg_color = Color32::from_rgb(46, 66, 62);
                 ui.visuals_mut().override_text_color = Some(Color32::from_rgb(220, 235, 227));
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::from_rgb(51, 70, 70);
                 ui.visuals_mut().widgets.hovered.weak_bg_fill = Color32::from_rgb(70, 90, 88);
                 ui.visuals_mut().selection.bg_fill = Color32::from_rgb(50, 92, 78);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.show_log, false, "脚本预览");
-                    ui.selectable_value(&mut self.show_log, true, "运行日志");
+                    if ui
+                        .add(button("脚本预览", Tone::Tab(!self.show_log)))
+                        .clicked()
+                    {
+                        self.show_log = false;
+                    }
+                    if ui
+                        .add(button("运行日志", Tone::Tab(self.show_log)))
+                        .clicked()
+                    {
+                        self.show_log = true;
+                    }
                 });
                 if self.show_log {
                     let status = self
@@ -459,15 +461,24 @@ impl Studio {
                             }
                         });
                 } else {
-                    egui::ComboBox::from_id_salt("file")
-                        .width(ui.available_width())
-                        .selected_text(FILE_NAMES[self.preview])
-                        .show_ui(ui, |ui| {
-                            ui.visuals_mut().override_text_color = Some(INK);
-                            for (i, name) in FILE_NAMES.iter().enumerate() {
-                                ui.selectable_value(&mut self.preview, i, *name);
-                            }
-                        });
+                    let aliases = [
+                        "默认参数",
+                        "硬件配置",
+                        "动作",
+                        "PowerShell",
+                        "Windows 批处理",
+                        "Linux Shell",
+                        "Python",
+                    ];
+                    if let Some(i) = self.file_query.show(
+                        ui,
+                        "file",
+                        FILE_NAMES[self.preview],
+                        "搜索脚本文件",
+                        FILE_NAMES.iter().copied().zip(aliases),
+                    ) {
+                        self.preview = i;
+                    }
                     let bundle = self.build();
                     let defaults = self.options.job_config();
                     let content = match self.preview {
@@ -482,38 +493,12 @@ impl Studio {
                         5 => LINUX,
                         _ => PYTHON,
                     };
-                    egui::ScrollArea::both()
-                        .id_salt(("code", self.preview))
-                        .max_height(340.)
-                        .show(ui, |ui| {
-                            ui.set_min_height(210.);
-                            ui.spacing_mut().item_spacing.y = 3.;
-                            ui.spacing_mut().interact_size.y = 16.;
-                            for (index, line) in content.lines().enumerate() {
-                                let color = if line.trim_start().starts_with('#') {
-                                    MINT
-                                } else {
-                                    Color32::from_rgb(215, 230, 224)
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("{:>2}", index + 1))
-                                            .monospace()
-                                            .color(Color32::from_rgb(128, 151, 144)),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(if line.is_empty() { " " } else { line })
-                                                .monospace()
-                                                .color(color),
-                                        )
-                                        .extend()
-                                        .selectable(true),
-                                    );
-                                });
-                            }
-                        });
-                    if ui.small_button("复制全文").clicked() {
+                    code_preview(ui, content, self.preview);
+                    if ui
+                        .horizontal(|ui| ui.add(button("复制全文", Tone::Plain)))
+                        .inner
+                        .clicked()
+                    {
                         ui.ctx().copy_text(content.to_string());
                     }
                 }
@@ -532,10 +517,7 @@ impl Studio {
         let bundle = self.build();
         let active = self.session.as_ref().is_some_and(|s| s.active);
         ui.horizontal_wrapped(|ui| {
-            let primary =
-                egui::Button::new(RichText::new("导出脚本").color(Color32::WHITE).strong())
-                    .fill(TEAL)
-                    .min_size(egui::vec2(112., 36.));
+            let primary = button("导出脚本", Tone::Primary);
             if ui
                 .add_enabled(bundle.is_ok() && !self.output.is_empty(), primary)
                 .clicked()
@@ -546,7 +528,7 @@ impl Studio {
                     .map_or_else(|e| e, |()| format!("已导出到 {}", self.output));
             }
             if active {
-                if ui.button("停止 OpenOCD").clicked()
+                if ui.add(button("停止 OpenOCD", Tone::Plain)).clicked()
                     && let Some(s) = &mut self.session
                 {
                     s.stop();
@@ -554,7 +536,10 @@ impl Studio {
             } else if ui
                 .add_enabled(
                     bundle.is_ok(),
-                    egui::Button::new(format!("执行 · {}", self.options.action.label())),
+                    button(
+                        &format!("执行 · {}", self.options.action.label()),
+                        Tone::Plain,
+                    ),
                 )
                 .clicked()
                 && let (Ok(b), Some(c)) = (&bundle, &self.catalog)
@@ -585,24 +570,6 @@ impl eframe::App for Studio {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
         }
-        egui::TopBottomPanel::top("bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(TERMINAL)
-                    .inner_margin(egui::Margin::symmetric(20, 12)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    chip(ui);
-                    ui.add_space(4.);
-                    ui.label(
-                        RichText::new("OpenOCD Flash Studio")
-                            .size(21.)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                });
-            });
         egui::TopBottomPanel::bottom("output")
             .exact_height(152.)
             .frame(
@@ -621,25 +588,48 @@ impl eframe::App for Studio {
                         if let Some(c) = &self.catalog {
                             status.on_hover_text(c.root.display().to_string());
                         }
-                        if ui.small_button("选择目录").clicked()
+                        if ui.add(button("选择目录", Tone::Plain)).clicked()
                             && let Some(p) = FileDialog::new().pick_folder()
                         {
                             self.load(Some(&p));
                         }
-                        if ui.small_button("自动查找").clicked() {
+                        if ui.add(button("自动查找", Tone::Plain)).clicked() {
                             self.load(None);
                         }
                     });
                     ui.add_space(6.);
                     if ui.available_width() >= 860. {
-                        ui.columns(2, |cols| {
-                            self.form(&mut cols[0]);
-                            self.inspector(&mut cols[1]);
+                        let width = ui.available_width();
+                        let form_width = (width * 0.39).clamp(344., 480.);
+                        let preview_width = width - form_width - ui.spacing().item_spacing.x;
+                        let panel_height = (ui.clip_rect().bottom() - ui.cursor().top()).max(280.);
+                        ui.horizontal_top(|ui| {
+                            let layout = Layout::top_down(Align::Min);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(form_width, panel_height),
+                                layout,
+                                |ui| self.form(ui),
+                            );
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(preview_width, panel_height),
+                                layout,
+                                |ui| self.inspector(ui),
+                            );
                         });
                     } else {
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.compact_tab, 0, "任务配置");
-                            ui.selectable_value(&mut self.compact_tab, 1, "预览与日志");
+                            if ui
+                                .add(button("任务配置", Tone::Tab(self.compact_tab == 0)))
+                                .clicked()
+                            {
+                                self.compact_tab = 0;
+                            }
+                            if ui
+                                .add(button("预览与日志", Tone::Tab(self.compact_tab == 1)))
+                                .clicked()
+                            {
+                                self.compact_tab = 1;
+                            }
                         });
                         if self.compact_tab == 0 {
                             self.form(ui);
