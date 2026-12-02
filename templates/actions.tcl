@@ -74,23 +74,98 @@ switch -- $job(action) {
     default {error "Unknown action: $job(action). Use --help"}
 }
 source [file join $studio_dir flash.cfg]
+if {[env OFS_RESET_OVERRIDE ""] ne ""} {
+    eval [env OFS_RESET_OVERRIDE]
+}
+
+proc studio_init {} {
+    global job
+    set need_retry 0
+    set err ""
+    if {[catch {init} err]} {
+        set need_retry 1
+    } elseif {[catch {target names} tnames] == 0} {
+        foreach t $tnames {
+            if {[catch {$t was_examined} examined] == 0 && !$examined} {
+                set need_retry 1
+                set err "Target $t examination failed"
+                break
+            }
+        }
+    }
+    if {$need_retry} {
+        set retry_file [env OFS_RETRY_FILE ""]
+        if {$retry_file ne "" && [info exists job(auto_reset)] && $job(auto_reset) eq "1" && [env OFS_RESET_OVERRIDE ""] eq ""} {
+            catch {
+                set f [open $retry_file w]
+                puts $f "connect_assert_srst"
+                close $f
+            }
+        }
+        error $err
+    }
+}
 
 switch -- $job(action) {
     flash {
-        init
+        studio_init
         reset init
-        flash write_image erase $job(firmware) {*}$offset
-        if {$job(verify)} {verify_image $job(firmware) {*}$offset}
-        if {$job(reset)} {reset run}
+        echo "** Programming Started **"
+        set res [flash write_image erase $job(firmware) {*}$offset]
+        if {$res ne ""} {echo $res}
+        echo "** Programming Finished **"
+        if {$job(verify)} {
+            echo "** Verify Started **"
+            set res [verify_image $job(firmware) {*}$offset]
+            if {$res ne ""} {echo $res}
+            echo "** Verified OK **"
+        }
+        if {$job(reset)} {
+            echo "** Resetting Target **"
+            catch {poll off}
+            reset run
+        }
     }
-    verify {init; reset halt; verify_image $job(firmware) {*}$offset}
-    erase {init; reset init; flash erase_address $job(address) $job(length)}
-    read {init; halt; dump_image $job(output) $job(address) $job(length)}
-    reset {init; reset run}
-    halt {init; halt}
-    resume {init; resume}
-    probe {init; targets; flash banks}
-    server {init; return}
+    verify {
+        studio_init
+        reset halt
+        echo "** Verify Started **"
+        set res [verify_image $job(firmware) {*}$offset]
+        if {$res ne ""} {echo $res}
+        echo "** Verified OK **"
+    }
+    erase {
+        studio_init
+        reset init
+        echo "** Erasing Range **"
+        set res [flash erase_address $job(address) $job(length)]
+        if {$res ne ""} {echo $res}
+        echo "** Erase Finished **"
+    }
+    read {
+        studio_init
+        halt
+        echo "** Reading Memory **"
+        set res [dump_image $job(output) $job(address) $job(length)]
+        if {$res ne ""} {echo $res}
+        echo "** Read Finished: $job(output) **"
+    }
+    reset {studio_init; echo "** Resetting Target **"; catch {poll off}; reset run}
+    halt {studio_init; halt; echo "** Target Halted **"}
+    resume {studio_init; echo "** Resuming Target **"; catch {poll off}; resume}
+    probe {
+        studio_init
+        set res [targets]
+        if {$res ne ""} {echo $res}
+        set res [flash banks]
+        if {$res ne ""} {echo $res}
+    }
+    server {
+        studio_init
+        catch {reset halt}
+        echo "** GDB Server Ready (port 3333) **"
+        return
+    }
     custom {eval $job(command)}
 }
 shutdown

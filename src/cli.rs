@@ -46,6 +46,7 @@ enum Command {
 enum Group {
     Adapters,
     Targets,
+    Boards,
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum Format {
@@ -66,6 +67,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             let names = match group {
                 Group::Adapters => &catalog.adapters,
                 Group::Targets => &catalog.targets,
+                Group::Boards => &catalog.boards,
             };
             let needle = filter.to_lowercase();
             for name in names.iter().filter(|n| n.to_lowercase().contains(&needle)) {
@@ -91,14 +93,27 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
         }
         Command::Export { options, output } => {
-            options.build(&catalog)?.export(&output)?;
-            println!("烧录包已导出到 {}", output.display());
+            let dest = options.build(&catalog)?.export(&output)?;
+            println!("烧录包已导出到 {}", dest.display());
         }
         Command::Run { options } => {
             let bundle = options.build(&catalog)?;
-            let (_dir, mut cmd) = bundle.invocation(&catalog).map_err(|e| e.to_string())?;
+            let (dir, mut cmd) = bundle.invocation(&catalog).map_err(|e| e.to_string())?;
+            let retry_file = dir.path().join("retry.flag");
+            cmd.env("OFS_RETRY_FILE", &retry_file);
             let status = cmd.status().map_err(|e| format!("OpenOCD: {e}"))?;
-            return Ok(status.code().unwrap_or(1));
+            let mut code = status.code().unwrap_or(1);
+            if code != 0 && retry_file.is_file() {
+                eprintln!(
+                    "[OpenOCD Flash Studio] 普通连接失败，自动切换为复位下连接 (connect_assert_srst) 重试..."
+                );
+                let (_dir2, mut retry_cmd) = bundle
+                    .invocation_with_reset(&catalog, Some("reset_config srst_only connect_assert_srst"))
+                    .map_err(|e| e.to_string())?;
+                let retry_status = retry_cmd.status().map_err(|e| format!("OpenOCD: {e}"))?;
+                code = retry_status.code().unwrap_or(1);
+            }
+            return Ok(code);
         }
     }
     Ok(0)

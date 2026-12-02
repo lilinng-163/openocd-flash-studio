@@ -34,8 +34,9 @@ proc dump_image {path address length} {echo "READ=$address,$length"; set f [open
         base = ["--scripts-dir", str(library), "--adapter", "interface/mock.cfg",
                 "--target", "target/mock.cfg"]
         image = work / "build & sample.elf"
-        job = work / "scripts v2"
-        call([cli, "export", *base, "--output", job, "--firmware", image], work)
+        job_root = work / "scripts v2"
+        call([cli, "export", *base, "--output", job_root, "--firmware", image], work)
+        job = job_root / "flash"
         assert len(list(job.iterdir())) == 7 and not list(job.glob("*.elf"))
         image.write_bytes(b"one")
         launchers = [[sys.executable, str(job / "flash.py")]]

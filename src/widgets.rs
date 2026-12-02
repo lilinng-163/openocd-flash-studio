@@ -1,4 +1,4 @@
-use super::{INK, LINE, MINT, MUTED, TEAL, TERMINAL};
+use super::Palette;
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Key, Layout, Modifiers, RichText, Sense, Stroke, Ui,
 };
@@ -18,10 +18,11 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn button(label: &str, tone: Tone) -> impl egui::Widget + '_ {
     move |ui: &mut Ui| {
         let dark = ui.visuals().dark_mode;
+        let p = Palette::of(dark);
         let font = FontId::proportional(14.);
         let size = ui
             .painter()
-            .layout_no_wrap(label.to_owned(), font.clone(), INK)
+            .layout_no_wrap(label.to_owned(), font.clone(), p.ink)
             .size();
         let (rect, r) = ui.allocate_exact_size(egui::vec2(size.x + 22., 32.), Sense::click());
         r.widget_info(|| {
@@ -42,38 +43,22 @@ pub fn button(label: &str, tone: Tone) -> impl egui::Widget + '_ {
         );
         let emphasis = hover.max(selected);
         let (base, accent, text, lit) = if matches!(tone, Tone::Primary) {
-            (
-                TEAL,
-                Color32::from_rgb(0, 131, 101),
-                Color32::WHITE,
-                Color32::WHITE,
-            )
+            (p.accent, p.accent_hover, Color32::WHITE, Color32::WHITE)
         } else if dark {
-            (
-                TERMINAL,
-                Color32::from_rgb(43, 77, 68),
-                Color32::from_rgb(206, 224, 216),
-                MINT,
-            )
+            (p.btn_base, p.terminal_btn_hover, p.terminal_text, p.mint)
         } else {
-            (
-                Color32::from_rgb(246, 249, 247),
-                Color32::from_rgb(217, 238, 226),
-                INK,
-                TEAL,
-            )
+            (p.btn_base, p.btn_hover, p.ink, p.accent)
         };
         let surface = rect.shrink(press * 1.2);
-        let border = if dark {
-            Color32::from_rgb(76, 101, 92)
-        } else {
-            LINE
-        };
+        let border = if dark { p.terminal_border } else { p.line };
         ui.painter().rect(
             surface,
-            5.,
+            7.,
             mix(base, accent, emphasis),
-            Stroke::new(1., mix(border, if dark { MINT } else { TEAL }, emphasis)),
+            Stroke::new(
+                1.,
+                mix(border, if dark { p.mint } else { p.accent }, emphasis),
+            ),
             egui::StrokeKind::Inside,
         );
         ui.painter().text(
@@ -129,6 +114,8 @@ impl SearchList {
         } else {
             (false, false, false, false)
         };
+        let local_dark = ui.visuals().dark_mode;
+        let p = Palette::of(local_dark);
         let width = ui.available_width();
         let (edit, arrow) = ui
             .horizontal(|ui| {
@@ -142,12 +129,16 @@ impl SearchList {
                     [width - 38., 32.],
                     egui::TextEdit::singleline(&mut self.query)
                         .id(edit_id)
-                        .hint_text(RichText::new(caption).color(if ui.visuals().dark_mode {
-                            MINT
+                        .hint_text(RichText::new(caption).color(if local_dark {
+                            if !open && !selected.is_empty() {
+                                p.mint
+                            } else {
+                                p.muted
+                            }
                         } else if !open && !selected.is_empty() {
-                            INK
+                            p.ink
                         } else {
-                            MUTED
+                            p.muted
                         }))
                         .margin(egui::vec2(8., 4.))
                         .vertical_align(Align::Center),
@@ -160,7 +151,7 @@ impl SearchList {
                 });
                 let c = arrow.rect.center();
                 let sign = if open { -1. } else { 1. };
-                let stroke = Stroke::new(1.6, if ui.visuals().dark_mode { MINT } else { TEAL });
+                let stroke = Stroke::new(1.6, if local_dark { p.mint } else { p.accent });
                 let tip = c + egui::vec2(0., sign * 2.);
                 ui.painter()
                     .line_segment([c + egui::vec2(-4., -sign * 2.), tip], stroke);
@@ -217,14 +208,17 @@ impl SearchList {
             None
         };
         let anchor = edit.union(arrow);
-        let height = (matches.len() as f32 * 32. + 45.).min(245.);
-        let side = if ui.ctx().screen_rect().bottom() - anchor.rect.bottom() < height
-            && anchor.rect.top() > height
-        {
-            egui::AboveOrBelow::Above
+        let space_below = (ui.ctx().screen_rect().bottom() - anchor.rect.bottom() - 16.).max(0.);
+        let space_above = (anchor.rect.top() - ui.ctx().screen_rect().top() - 16.).max(0.);
+        let desired = (matches.len() as f32 * 30. + 8.).clamp(40., 240.);
+        let (side, avail) = if space_below >= desired || space_below >= space_above {
+            (egui::AboveOrBelow::Below, space_below)
         } else {
-            egui::AboveOrBelow::Below
+            (egui::AboveOrBelow::Above, space_above)
         };
+        let list_height = desired.min(avail.max(120.));
+        let app_dark = ui.ctx().style().visuals.dark_mode;
+        let popup_palette = Palette::of(app_dark);
         egui::popup::popup_above_or_below_widget(
             ui,
             popup,
@@ -232,16 +226,20 @@ impl SearchList {
             side,
             egui::popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
-                ui.set_max_width((width - 12.).max(80.));
-                ui.visuals_mut().override_text_color = Some(INK);
-                ui.visuals_mut().selection.bg_fill = Color32::from_rgb(213, 236, 222);
+                let popup_width = (width - 12.).max(120.);
+                ui.set_min_width(popup_width);
+                ui.set_max_width(popup_width);
+                ui.visuals_mut().override_text_color = Some(popup_palette.ink);
+                ui.visuals_mut().selection.bg_fill = popup_palette.popup_selection;
                 if matches.is_empty() {
                     ui.label("没有匹配项");
                     return;
                 }
                 egui::ScrollArea::vertical()
                     .id_salt(popup)
-                    .max_height(220.)
+                    .max_height(list_height)
+                    .min_scrolled_height(list_height)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for (row, &(index, (name, _))) in matches.iter().enumerate() {
                             let response = ui.selectable_label(row == self.cursor, name);
@@ -280,29 +278,30 @@ pub fn code_preview(ui: &mut Ui, source: &str, file: usize) {
     if progress < 1. {
         ui.ctx().request_repaint();
     }
-    let height = (ui.clip_rect().bottom() - ui.cursor().top() - 58.).clamp(150., 640.);
+    let height = (ui.available_height() - 42.).max(150.);
     egui::ScrollArea::vertical()
         .id_salt(("code", file))
         .max_height(height)
         .min_scrolled_height(height)
-        .auto_shrink([false, true])
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.set_min_height(200.);
+            ui.set_min_height(height);
             ui.spacing_mut().interact_size.y = 16.;
             ui.spacing_mut().item_spacing.y = 3.;
+            let p = Palette::of(ui.ctx().style().visuals.dark_mode);
             let digits = source.lines().count().max(1).to_string().len();
             let gutter = ui
                 .painter()
-                .layout_no_wrap("0".repeat(digits), FontId::monospace(13.), MINT)
+                .layout_no_wrap("0".repeat(digits), FontId::monospace(13.), p.mint)
                 .size()
                 .x
                 .ceil()
                 + 2.;
             for (index, line) in source.lines().enumerate() {
                 let fg = if line.trim_start().starts_with('#') {
-                    MINT
+                    p.mint
                 } else {
-                    Color32::from_rgb(220, 233, 226)
+                    p.terminal_text
                 };
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(
@@ -314,7 +313,7 @@ pub fn code_preview(ui: &mut Ui, source: &str, file: usize) {
                                 egui::Label::new(
                                     RichText::new((index + 1).to_string())
                                         .monospace()
-                                        .color(Color32::from_rgb(145, 165, 155)),
+                                        .color(p.terminal_gutter),
                                 )
                                 .extend()
                                 .selectable(false),
@@ -325,7 +324,7 @@ pub fn code_preview(ui: &mut Ui, source: &str, file: usize) {
                         egui::Label::new(
                             RichText::new(if line.is_empty() { " " } else { line })
                                 .monospace()
-                                .color(mix(MUTED, fg, 0.5 + 0.5 * progress)),
+                                .color(mix(p.muted, fg, 0.5 + 0.5 * progress)),
                         )
                         .wrap()
                         .selectable(true),

@@ -8,6 +8,7 @@ pub struct Catalog {
     pub root: PathBuf,
     pub adapters: Vec<String>,
     pub targets: Vec<String>,
+    pub boards: Vec<String>,
 }
 
 fn entries(root: &Path, group: &str) -> Result<Vec<String>, String> {
@@ -41,6 +42,11 @@ impl Catalog {
     pub fn load(root: &Path) -> Result<Self, String> {
         let adapters = entries(root, "interface")?;
         let targets = entries(root, "target")?;
+        let boards = if root.join("board").is_dir() {
+            entries(root, "board")?
+        } else {
+            Vec::new()
+        };
         if adapters.is_empty() || targets.is_empty() {
             return Err("scripts 目录的 interface 和 target 下都需要有 .cfg 文件".into());
         }
@@ -48,6 +54,7 @@ impl Catalog {
             root: root.to_owned(),
             adapters,
             targets,
+            boards,
         })
     }
 
