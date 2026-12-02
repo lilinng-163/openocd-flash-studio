@@ -1,84 +1,75 @@
-use openocd_flash_studio::{Catalog, Options, Transport};
+use openocd_flash_studio::{Action, Catalog, FILE_NAMES, Options};
 use std::{fs, path::Path};
 
-fn fixture(root: &Path, image: &str) -> (Catalog, Options) {
-    for config in ["interface/ftdi/probe.cfg", "target/demo.cfg"] {
-        let path = root.join(config);
+fn fixture(root: &Path) -> (Catalog, Options) {
+    for name in ["interface/sub/mock.cfg", "target/demo.cfg"] {
+        let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "").unwrap();
     }
-    let firmware = root.join(image);
-    fs::write(&firmware, [0, 255, 4, 9]).unwrap();
-    let catalog = Catalog::load(root).unwrap();
-    let options = Options {
-        adapter: "interface/ftdi/probe.cfg".into(),
-        target: "target/demo.cfg".into(),
-        firmware,
-        ..Options::default()
-    };
-    (catalog, options)
+    (
+        Catalog::load(root).unwrap(),
+        Options {
+            adapter: "interface/sub/mock.cfg".into(),
+            target: "target/demo.cfg".into(),
+            ..Default::default()
+        },
+    )
 }
-
 #[test]
-fn raw_binary_needs_explicit_address_and_preserves_program_order() {
-    let temp = tempfile::tempdir().unwrap();
-    let (catalog, mut opts) = fixture(temp.path(), "a [rev2] & 100%.BIN");
-    for bad in ["", "1000", "0x", "0xG", "0x10000000000000000"] {
-        opts.address = bad.into();
-        assert!(opts.build(&catalog).is_err());
-    }
-    opts.address = "0x8000000".into();
-    opts.speed = "1000".into();
-    opts.transport = Transport::Swd;
-    opts.serial = "probe $x[0]".into();
+fn export_external_firmware_and_allow_future_builds() {
+    let root = tempfile::tempdir().unwrap();
+    let (catalog, mut opts) = fixture(root.path());
+    let image = root.path().join("new [build] $1.elf");
+    opts.firmware = Some(image.clone());
     let bundle = opts.build(&catalog).unwrap();
-    assert_eq!(
-        bundle.config,
-        concat!(
-            "source [find \"interface/ftdi/probe.cfg\"]\n",
-            "adapter serial \"probe \\$x\\[0\\]\"\n",
-            "transport select swd\n",
-            "source [find \"target/demo.cfg\"]\n",
-            "adapter speed 1000\n",
-            "program firmware.bin verify reset exit 0x08000000\n"
-        )
+    assert!(bundle.job.contains(r"new \[build\] \$1.elf"));
+    let dir = root.path().join("job");
+    bundle.export(&dir).unwrap();
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), FILE_NAMES.len());
+    assert!(FILE_NAMES.iter().all(|name| dir.join(name).is_file()));
+    assert!(!image.exists());
+    fs::write(&image, b"rebuilt").unwrap();
+    assert!(bundle.export(&dir).is_err());
+    assert_eq!(fs::read(&image).unwrap(), b"rebuilt");
+}
+#[test]
+fn target_setup_order_and_separate_operation() {
+    let root = tempfile::tempdir().unwrap();
+    let (c, mut o) = fixture(root.path());
+    o.action = Action::Custom;
+    o.commands = vec!["init".into(), "targets".into()];
+    o.before_target = vec!["set DUAL_BANK 1".into()];
+    o.speed = "1000".into();
+    let b = o.build(&c).unwrap();
+    assert!(
+        b.hardware
+            .contains("set DUAL_BANK 1\nsource [find \"target/demo.cfg\"]\nadapter speed 1000")
     );
-    let dest = temp.path().join("output folder");
-    bundle.export(&dest).unwrap();
-    for (name, expected) in bundle.files() {
-        assert_eq!(fs::read_to_string(dest.join(name)).unwrap(), expected);
+    assert!(!b.hardware.contains("write_image"));
+    assert!(b.job.contains("init\\ntargets"));
+    o.address = "; shutdown".into();
+    assert!(o.build(&c).is_err());
+}
+#[test]
+fn non_image_actions_and_parameterized_export() {
+    let root = tempfile::tempdir().unwrap();
+    let (c, mut o) = fixture(root.path());
+    for action in [
+        Action::Flash,
+        Action::Verify,
+        Action::Erase,
+        Action::Read,
+        Action::Reset,
+        Action::Halt,
+        Action::Resume,
+        Action::Probe,
+        Action::Server,
+        Action::Custom,
+    ] {
+        o.action = action;
+        assert!(o.build(&c).is_ok());
     }
-    assert_eq!(fs::read(dest.join("firmware.bin")).unwrap(), [0, 255, 4, 9]);
-    assert!(bundle.export(&dest).is_err());
-}
-
-#[test]
-fn embedded_address_image_and_no_reset_or_verify() {
-    let temp = tempfile::tempdir().unwrap();
-    let (catalog, mut opts) = fixture(temp.path(), "app.elf");
-    opts.verify = false;
-    opts.reset = false;
-    assert_eq!(
-        opts.build(&catalog).unwrap().config.lines().last(),
-        Some("program firmware.elf exit")
-    );
-    opts.address = "0x08000000".into();
-    assert!(opts.build(&catalog).is_err());
-    opts.address.clear();
-    opts.speed = "-10".into();
-    assert!(opts.build(&catalog).is_err());
-    opts.speed.clear();
-    opts.target = "target/nonexistent.cfg".into();
-    assert!(opts.build(&catalog).is_err());
-}
-
-#[test]
-fn missing_firmware_during_export_leaves_no_partial_directory() {
-    let temp = tempfile::tempdir().unwrap();
-    let (catalog, opts) = fixture(temp.path(), "app.hex");
-    let bundle = opts.build(&catalog).unwrap();
-    fs::remove_file(&opts.firmware).unwrap();
-    let dest = temp.path().join("jobs/flash");
-    assert!(bundle.export(&dest).is_err());
-    assert_eq!(fs::read_dir(dest.parent().unwrap()).unwrap().count(), 0);
+    o.target = "target/missing.cfg".into();
+    assert!(o.build(&c).is_err());
 }

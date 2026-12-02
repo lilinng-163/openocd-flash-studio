@@ -28,12 +28,17 @@ enum Command {
         #[arg(long, value_enum, default_value = "all")]
         format: Format,
     },
-    /// 将三个脚本、OpenOCD 配置与固件导出至新目录
+    /// 导出四种启动脚本和可编辑的 Tcl 配置
     Export {
         #[command(flatten)]
         options: Options,
         #[arg(short, long)]
         output: PathBuf,
+    },
+    /// 直接执行指定操作，实时显示 OpenOCD 输出
+    Run {
+        #[command(flatten)]
+        options: Options,
     },
 }
 
@@ -46,12 +51,15 @@ enum Group {
 enum Format {
     All,
     Config,
+    Hardware,
+    Actions,
+    Powershell,
     Windows,
     Linux,
     Python,
 }
 
-fn run(cli: Cli) -> Result<(), String> {
+fn run(cli: Cli) -> Result<i32, String> {
     let catalog = Catalog::discover(cli.scripts_dir.as_deref())?;
     match cli.command {
         Command::List { group, filter } => {
@@ -74,22 +82,31 @@ fn run(cli: Cli) -> Result<(), String> {
                     }
                 }
                 Format::Config => print!("{}", files[0].1),
-                Format::Windows => print!("{}", files[1].1),
-                Format::Linux => print!("{}", files[2].1),
-                Format::Python => print!("{}", files[3].1),
+                Format::Hardware => print!("{}", files[1].1),
+                Format::Actions => print!("{}", files[2].1),
+                Format::Powershell => print!("{}", files[3].1),
+                Format::Windows => print!("{}", files[4].1),
+                Format::Linux => print!("{}", files[5].1),
+                Format::Python => print!("{}", files[6].1),
             }
         }
         Command::Export { options, output } => {
             options.build(&catalog)?.export(&output)?;
             println!("烧录包已导出到 {}", output.display());
         }
+        Command::Run { options } => {
+            let bundle = options.build(&catalog)?;
+            let (_dir, mut cmd) = bundle.invocation(&catalog).map_err(|e| e.to_string())?;
+            let status = cmd.status().map_err(|e| format!("OpenOCD: {e}"))?;
+            return Ok(status.code().unwrap_or(1));
+        }
     }
-    Ok(())
+    Ok(0)
 }
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => std::process::exit(code),
         Err(e) => {
             eprintln!("flash-cli: {e}");
             ExitCode::FAILURE

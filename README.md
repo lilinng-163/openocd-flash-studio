@@ -1,49 +1,82 @@
 # OpenOCD Flash Studio
 
-用 Rust 编写的中文图形工具和命令行工具。从已安装的 OpenOCD 配置库选择调试器和目标芯片，预览烧录配置，一次导出 Windows、Linux 和 Python 三种启动脚本。运行导出的脚本时才会连接调试器并烧录。
+Rust 原生桌面工具和 CLI。选择调试器、芯片和操作即可运行 OpenOCD，或者导出可独立使用的脚本。固件始终从外部路径读取。重新编译同一路径的 ELF 后，再次运行脚本就会使用新固件。
 
 ## 图形界面
 
-启动 `flash-studio.exe`。在调试器和芯片下拉框中输入关键词即可筛选，列表中的名称对应实际的 `interface/` 和 `target/` 配置文件。工具优先读取 `OPENOCD_SCRIPTS`，也会从 PATH 中的 OpenOCD 安装位置及 Linux 常用路径查找。使用厂商版 OpenOCD 时，可通过「选择目录」指定其 `scripts` 目录。
+![OpenOCD Flash Studio 中文工作台](docs/workbench.png)
 
-选择固件后，ELF、AXF、Intel HEX 和 S-record 使用镜像内地址。原始 BIN 必须填写起始地址，请使用该固件的链接地址或分区地址。时钟单位为 kHz，留空会使用配置文件的设置。传输协议默认为自动，手动选择时应与当前驱动支持的名称一致。默认启用写后校验和复位运行。
+启动 `bin/flash-studio.exe`。在「目标连接」搜索本机的调试器和目标芯片，在「操作设置」选择要执行的任务。「高级连接参数」可以设置传输协议、调试时钟、序列号，以及在加载目标配置前执行的 Tcl，例如 `set DUAL_BANK 1`。默认沿用 OpenOCD 配置库中的传输协议和时钟设置。
 
-选择一个新的输出目录，或点击「浏览」选择父目录并编辑末级目录名。点击「导出烧录包」后可以将整个目录复制到另一台机器。
+- **导出脚本**：填写新目录，生成 CMD、PowerShell、Linux sh、Python 四个启动脚本和三份 Tcl 配置。可以先导出、编译固件后再指定路径。
+- **执行**：立即运行当前操作。「运行日志」显示 OpenOCD 输出及退出状态。GDB 服务在后台运行，可用「停止 OpenOCD」结束。
+- 选择 ELF、AXF、Intel HEX 或 S-record 时使用镜像内地址。选择 BIN 时需要给出链接地址或分区起始地址。
 
 ## CLI
 
-下列 PowerShell 示例从项目根目录运行。Linux 中使用编译得到的 `flash-cli`，参数相同。
+在项目根目录的 PowerShell 中运行：
 
 ```powershell
 .\bin\flash-cli.exe list adapters --filter stlink
 .\bin\flash-cli.exe list targets --filter stm32h7
+$hw = @('--adapter', 'interface/stlink.cfg', '--target', 'target/stm32h7x.cfg')
 
-$job = @('--adapter', 'interface/stlink.cfg', '--target', 'target/stm32h7x.cfg', '--firmware', '.\build\app.elf', '--speed', '1000')
-.\bin\flash-cli.exe preview @job --format config
-.\bin\flash-cli.exe export @job --output .\dist\h7-flash
+# 导出时只选硬件，固件留到执行时指定
+.\bin\flash-cli.exe export @hw --output .\tools\h7
+
+# 也可以直接操作，或在终端预览具体文件
+.\bin\flash-cli.exe run @hw --action verify --firmware .\build\app.elf
+.\bin\flash-cli.exe preview @hw --format powershell
+.\bin\flash-cli.exe export --help
 ```
 
-换成 BIN 时，将固件路径改为 BIN 文件并传入 `--address 0x08000000`（示例地址）。可选参数包括 `--transport`、`--serial`、`--no-verify`、`--no-reset` 和全局 `--scripts-dir`。预览支持 `config`、`windows`、`linux`、`python` 和 `all`。完整参数见 `flash-cli export --help`。
+`--scripts-dir` 可指定 OpenOCD 的 scripts 目录。`--transport`、`--speed`（kHz）、`--serial` 和可重复的 `--before-target` 用于硬件配置。`--action` 选择默认操作；`--firmware`、`--address`、`--length`、`--read-output`、`--no-verify`、`--no-reset`、`--script`、`--command` 设置其参数。导出时提供的文件路径会保存为本机绝对路径。预览支持 `all/config/hardware/actions/windows/powershell/linux/python`，其中 `config` 对应 `job.cfg`。
 
-## 使用烧录包
+## 从外部工程调用脚本
 
-三个入口共享可读的 `flash.cfg`，固件副本统一命名为 `firmware.<扩展名>`。保留它们在同一目录，选择任一入口运行即可。
+进入自己的固件工程目录，调用刚导出的任意一种入口。运行参数中的相对路径以当前工作目录为基准。未传操作或参数时使用 `job.cfg` 的默认值。
 
-| 环境 | 命令 |
-| --- | --- |
-| Windows PowerShell | `.\flash.cmd` |
-| Linux | `sh ./flash.sh` |
-| Python 3 | `python flash.py` 或 `python3 flash.py` |
+```powershell
+.\tools\h7\flash.ps1 flash -Firmware .\build\app.elf
+.\tools\h7\flash.ps1 verify -Firmware .\release\app.bin -Address 0x08004000
+.\tools\h7\flash.cmd probe
+python .\tools\h7\flash.py custom --script .\board\diagnostics.tcl
+```
 
-运行端需要安装 OpenOCD 和对应配置库。脚本默认调用 PATH 中的 `openocd`，也可以将环境变量 `OPENOCD` 设为可执行文件的绝对路径。使用自定义配置库时，在运行端将 `OPENOCD_SCRIPTS` 指向对应的 `scripts` 目录。脚本会切换到烧录包目录并返回 OpenOCD 的退出码。
+```sh
+sh ./tools/h7/flash.sh flash --firmware ./build/app.elf --no-reset
+sh ./tools/h7/flash.sh --help
+```
 
-## 从源码构建
+四种入口使用相同的操作和选项。参数支持 `--firmware` 和 PowerShell 风格的 `-Firmware`。运行端需要 OpenOCD；环境变量 `OPENOCD` 可指定其可执行文件，`OPENOCD_SCRIPTS` 可指定运行端的配置库。
+
+| 操作 | 运行时参数 | 行为 |
+| --- | --- | --- |
+| `flash` | `--firmware PATH`，BIN 加 `--address ADDR` | 擦除镜像涉及的区域并写入，默认校验、复位运行 |
+| `verify` | 同上 | 复位暂停、校验镜像，目标保持暂停 |
+| `erase` | `--address ADDR --length BYTES` | 擦除指定范围，边界按目标芯片扇区对齐 |
+| `read` | `--address ADDR --length BYTES --output FILE` | 暂停目标，将内存区间导出到新文件 |
+| `reset` / `halt` / `resume` | 无 | 复位运行、暂停、继续运行 |
+| `probe` | 无 | 显示目标和 Flash bank |
+| `server` | 无 | 启动 OpenOCD 的调试服务，在终端使用 Ctrl+C 停止 |
+| `custom` | `--command TCL` 或 `--script FILE`，可重复 | 加载硬件配置后执行指定 Tcl，最后退出 |
+
+地址和长度接受十进制或 `0x` 十六进制，擦除和回读长度须大于零。需要读写目标的自定义 Tcl 可以自行调用 `init`。多行命令或复杂引号建议放入 Tcl 文件。四个入口都返回 OpenOCD 的退出码，可用于构建系统和 CI。
+
+## 扩展
+
+- **硬件配置**在 `flash.cfg`。可独立运行 `openocd -f flash.cfg`，也可在此增加板级配置、GDB 端口或目标参数。
+- **任务默认值**在 `job.cfg`。脚本运行时参数优先于这里的设置。
+- **操作实现**在 `actions.tcl`。导出后可以直接编辑。临时操作可用 `custom --script FILE`。在本项目新增内置操作时，更新 `src/lib.rs` 的 `Action`、`templates/actions.tcl` 的参数校验和执行分支，以及需要显示的 GUI 字段。四种启动脚本共享同一份 Tcl。
+
+## 构建与验证
 
 ```sh
 cargo build --release --locked
 cargo test --release --locked
+cargo build --release --locked --no-default-features --bin flash-cli
 ```
 
-两个程序位于 `target/release/`。只构建 CLI 可运行 `cargo build --release --locked --no-default-features --bin flash-cli`。Linux 图形界面需要可用的 OpenGL 和桌面环境，中文显示使用系统 CJK 字体（例如 Noto Sans CJK）。
+构建产物在 `target/release/`。可用 `python tests/smoke.py target/release/flash-cli.exe` 做 Windows 端到端测试；Linux 将最后的路径改为 `target/release/flash-cli`。测试使用本机 OpenOCD 解析和执行脚本，并用 Tcl 模拟硬件命令。Linux GUI 需要 OpenGL、桌面环境和 CJK 字体。
 
-烧录参数参考 [OpenOCD Flash Programming](https://openocd.org/doc/html/Flash-Programming.html) 和 [OpenOCD 配置搜索路径](https://openocd.org/doc/html/Running.html)。
+命令参考 [OpenOCD Flash Commands](https://openocd.org/doc/html/Flash-Commands.html) 和 [OpenOCD General Commands](https://openocd.org/doc/html/General-Commands.html)。

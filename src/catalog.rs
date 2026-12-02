@@ -65,7 +65,10 @@ impl Catalog {
             if !executable.is_file() {
                 continue;
             }
+            #[cfg(unix)]
             let resolved = executable.canonicalize().unwrap_or(executable);
+            #[cfg(not(unix))]
+            let resolved = executable;
             if let Some(prefix) = resolved.parent().and_then(Path::parent) {
                 for suffix in ["share/openocd/scripts", "openocd/scripts", "scripts"] {
                     candidates.push(prefix.join(suffix));
