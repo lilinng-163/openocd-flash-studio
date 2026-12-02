@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod session;
 mod widgets;
+mod window;
 use clap::ValueEnum;
 use eframe::egui::{self, Align, Color32, FontFamily, FontId, Layout, RichText, Stroke, TextEdit};
 use openocd_flash_studio::{
@@ -172,6 +173,7 @@ fn optional_path(text: &str) -> Option<PathBuf> {
 
 #[derive(Default)]
 struct Studio {
+    logo: Option<egui::TextureHandle>,
     catalog: Option<Catalog>,
     status: String,
     options: Options,
@@ -193,9 +195,17 @@ struct Studio {
     compact_tab: usize,
 }
 impl Studio {
-    fn new(ctx: &egui::Context) -> Self {
+    fn new(ctx: &egui::Context, icon: &egui::IconData) -> Self {
         style(ctx);
         let mut s = Self {
+            logo: Some(ctx.load_texture(
+                "Flash Studio logo",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                ),
+                egui::TextureOptions::LINEAR,
+            )),
             preview: 0,
             ..Default::default()
         };
@@ -570,6 +580,56 @@ impl eframe::App for Studio {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
         }
+        egui::TopBottomPanel::top("workspace-tools")
+            .frame(
+                egui::Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    if let Some(logo) = &self.logo {
+                        let icon = ui.add(
+                            egui::Image::new((logo.id(), egui::vec2(33., 33.)))
+                                .sense(egui::Sense::click_and_drag()),
+                        );
+                        window::drag_area(&icon, max);
+                        icon.on_hover_text("OpenOCD Flash Studio");
+                    }
+                    let wide = ui.available_width() > 640.;
+                    let status = ui.label(RichText::new("配置库").strong().color(TEAL));
+                    if !wide {
+                        status.on_hover_text(&self.status);
+                    }
+                    if wide {
+                        let caption = ui.add_sized(
+                            [218., 32.],
+                            egui::Label::new(RichText::new(&self.status).size(13.).color(MUTED))
+                                .truncate(),
+                        );
+                        caption.on_hover_text(
+                            self.catalog.as_ref().map_or_else(
+                                || self.status.clone(),
+                                |c| c.root.display().to_string(),
+                            ),
+                        );
+                    }
+                    if ui.add(button("选择目录", Tone::Plain)).clicked()
+                        && let Some(p) = FileDialog::new().pick_folder()
+                    {
+                        self.load(Some(&p));
+                    }
+                    if ui.add(button("自动查找", Tone::Plain)).clicked() {
+                        self.load(None);
+                    }
+                    let free = (ui.available_width() - 108. - ui.spacing().item_spacing.x).max(1.);
+                    let (_, drag) = ui
+                        .allocate_exact_size(egui::vec2(free, 32.), egui::Sense::click_and_drag());
+                    window::drag_area(&drag, max);
+                    window::controls(ui, max);
+                })
+            });
         egui::TopBottomPanel::bottom("output")
             .exact_height(152.)
             .frame(
@@ -582,22 +642,6 @@ impl eframe::App for Studio {
             .frame(egui::Frame::new().fill(PAPER).inner_margin(20))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("配置库").strong().color(TEAL));
-                        let status = ui.label(RichText::new(&self.status).size(13.).color(MUTED));
-                        if let Some(c) = &self.catalog {
-                            status.on_hover_text(c.root.display().to_string());
-                        }
-                        if ui.add(button("选择目录", Tone::Plain)).clicked()
-                            && let Some(p) = FileDialog::new().pick_folder()
-                        {
-                            self.load(Some(&p));
-                        }
-                        if ui.add(button("自动查找", Tone::Plain)).clicked() {
-                            self.load(None);
-                        }
-                    });
-                    ui.add_space(6.);
                     if ui.available_width() >= 860. {
                         let width = ui.available_width();
                         let form_width = (width * 0.39).clamp(344., 480.);
@@ -639,11 +683,18 @@ impl eframe::App for Studio {
                     }
                 });
             });
+        window::resize_edges(ctx);
     }
 }
 fn main() -> eframe::Result {
+    let icon = std::sync::Arc::new(
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/flash-studio.png"))
+            .expect("valid embedded Flash Studio logo"),
+    );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_decorations(false)
+            .with_icon(icon.clone())
             .with_inner_size([1120., 740.])
             .with_min_inner_size([520., 460.]),
         ..Default::default()
@@ -651,6 +702,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "OpenOCD Flash Studio",
         options,
-        Box::new(|cc| Ok(Box::new(Studio::new(&cc.egui_ctx)))),
+        Box::new(move |cc| Ok(Box::new(Studio::new(&cc.egui_ctx, &icon)))),
     )
 }
