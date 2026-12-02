@@ -30,7 +30,7 @@
 
 - **双入口同等能力**：原生桌面端 `flash-studio`（基于 `eframe/egui`）+ 无界面命令行 `flash-cli`，共用同一套配置扫描、参数校验与脚本生成核心。
 - **自动扫描 OpenOCD 配置库**：自动发现本机 OpenOCD 的 `interface/`（调试器）、`target/`（目标芯片）与 `board/`（预设开发板）配置，所有列表支持忽略大小写与连字符的模糊搜索及键盘导航（`↑`/`↓`/`Enter`/`Esc`）。
-- **全芯片通用自动复位回退**：默认「自动」复位模式下先按芯片默认配置连接；若遇到低功耗（如 Zephyr/FreeRTOS WFI/Sleep）或 SWD 被占用导致 `init` / `examination` 失败，GUI、CLI 与导出的 4 种脚本都会自动切换为 `connect_assert_srst`（复位下连接）重试一次，无需每次手动排查。
+- **自动复位回退（需接 NRST 线）**：默认「自动」复位模式下先按芯片默认配置连接；若遇到低功耗或 SWD 被占用导致 `init` / `examination` 失败，GUI、CLI 与导出的 4 种脚本都会自动尝试切换为 `connect_assert_srst`（复位下连接）重试一次（未接 NRST 线时需手动按复位键或拉高 BOOT 引脚）。
 - **按操作分目录导出，互不覆盖**：导出到同一根目录（如 `openocd-scripts/`）时，自动按操作隔离到 `flash/`、`debug/`、`verify/`、`erase/`、`read/` 等子目录；支持重复导出原地覆盖更新，且每个子目录自包含 `PowerShell (.ps1)`、`Windows (.cmd)`、`Linux (.sh)`、`Python (.py)` 四种跨平台启动脚本与可编辑 Tcl 配置。
 - **外部固件引用，重新编译即用**：导出包只引用外部固件路径（支持 `ELF` / `AXF` / `HEX` / `S19` / `BIN`），工程重新编译后直接运行同一条命令即可烧录最新固件。
 - **开箱即用的 GDB 调试服务**：`debug/` 脚本启动 OpenOCD 时自动完成连接、目标识别检查与 `reset halt`，就绪后监听 `3333`（GDB）、`4444`（Telnet）、`6666`（Tcl），可直接对接 `arm-none-eabi-gdb`、Zed、VS Code Cortex-Debug、CLion 等调试器。
